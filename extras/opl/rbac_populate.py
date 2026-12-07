@@ -205,20 +205,31 @@ def get_tenant(cursor, account):
     return rows[0]
 
 
-def create_principal(cursor, tenant_id, tenant_name):
-    """Create a user (principal) in the DB for the given tenant."""
+def create_principal(cursor, tenant_id, tenant_name, principal_user_id=None):
+    """Create a user (principal) in the DB for the given tenant.
+
+    principal_user_id: identity.user.user_id value (RBAC v2 / Kessel needs
+    it non-null and matching the x-rh-identity header). Defaults to a fresh
+    uuid4, keeping the v1-only path working.
+    """
     user_uuid = str(uuid.uuid4())
     user_name = "user-" + user_uuid
     user_type = "user"
+    if principal_user_id is None:
+        principal_user_id = opl.gen.gen_uuid()
     logging.info(
-        "Creating principal username = %s in tenant %s", user_name, tenant_name
+        "Creating principal username = %s (user_id = %s) in tenant %s",
+        user_name,
+        principal_user_id,
+        tenant_name,
     )
     cursor.execute(
-        "INSERT INTO public.management_principal (uuid, username, tenant_id, type) VALUES (%s, %s, %s, %s) RETURNING id",
-        (user_uuid, user_name, tenant_id, user_type),
+        "INSERT INTO public.management_principal (uuid, username, tenant_id, type, user_id) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (user_uuid, user_name, tenant_id, user_type, principal_user_id),
     )
-    user_id = cursor.fetchone()[0]
-    return user_name, user_id
+    principal_db_id = cursor.fetchone()[0]
+    return user_name, principal_user_id, principal_db_id
 
 
 def add_principal_to_group(cursor, user_id, group_uuid):
@@ -249,8 +260,19 @@ def doit(rbac_test_data, args, status_data):
         # Create identity header for this tenant
         account = opl.gen.gen_account()
         user = _get_user()
-        logging.info("Creating tenant account = %s and user = %s", account, user)
-        x_rh_identity = opl.gen.get_auth_header(account, user, account)
+        # Tenant-admin identity gets a user_id too, so the middleware
+        # auto-provisioned admin principal is created with a matching
+        # management_principal.user_id (no BOP/IT fallback for v2 checks).
+        admin_user_id = opl.gen.gen_uuid()
+        logging.info(
+            "Creating tenant account = %s and user = %s (user_id = %s)",
+            account,
+            user,
+            admin_user_id,
+        )
+        x_rh_identity = opl.gen.get_auth_header(
+            account, user, account, user_id=admin_user_id
+        )
 
         # Load applications and permissions to work with
         if tenant_counter == 0:
@@ -300,12 +322,18 @@ def doit(rbac_test_data, args, status_data):
 
         # Create users   (via SQL for now because of https://projects.engineering.redhat.com/browse/RHIOPS-557)
         for _ in range(args.principals_number):
-            user_name, user_id = create_principal(cursor, tenant_id, tenant_schema)
+            user_name, principal_user_id, principal_db_id = create_principal(
+                cursor, tenant_id, tenant_schema
+            )
             for group_uuid in group_list:
-                add_principal_to_group(cursor, user_id, group_uuid)
+                add_principal_to_group(cursor, principal_db_id, group_uuid)
 
             # Add new user to test data   (via SQL for now because of https://projects.engineering.redhat.com/browse/RHIOPS-557)
-            rbac_test_data.add_account(account, [user_name], [])
+            rbac_test_data.add_account(
+                account,
+                [{"username": user_name, "user_id": principal_user_id}],
+                [],
+            )
 
             principal_counter += 1
 
