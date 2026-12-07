@@ -8,19 +8,34 @@ import string
 import uuid
 
 
-def get_auth_header(account, user, org_id):
-    """Build a base64-encoded cert-auth identity header."""
+def get_auth_header(
+    account,
+    user,
+    org_id,
+    user_id=None,
+    is_org_admin=True,
+    auth_type="cert-auth",
+):
+    """Build a base64-encoded identity header.
+
+    user_id: when given, emitted as identity.user.user_id (required by RBAC
+    v2 endpoints, where Kessel principal resolution needs it to match the
+    management_principal.user_id DB column). Absent otherwise (v1 behavior).
+    """
+    user_data = {
+        "username": user,
+        "email": user + "@example.com",
+        "is_org_admin": is_org_admin,
+    }
+    if user_id is not None:
+        user_data["user_id"] = user_id
     data = {
         "identity": {
             "account_number": account,
-            "auth_type": "cert-auth",
+            "auth_type": auth_type,
             "org_id": org_id,
             "type": "User",
-            "user": {
-                "username": user,
-                "email": user + "@example.com",
-                "is_org_admin": True,
-            },
+            "user": user_data,
             "internal": {
                 "org_id": org_id,
             },
